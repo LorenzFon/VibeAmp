@@ -1,0 +1,17 @@
+services:
+  vibe-mcp:
+    build: .
+    image: vibe-mcp:local
+    init: true
+    env_file: .env
+    environment:
+      VIBE_MCP_HTTP: ":8765"
+      VIBE_MCP_TOKEN: ${VIBE_MCP_TOKEN:?set VIBE_MCP_TOKEN in .env}
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ${VIBE_WORKSPACE_PATH:-./workspace}:/workspace
+      - vibe-home:/data/vibe
+
+volumes:
+  vibe-home:
