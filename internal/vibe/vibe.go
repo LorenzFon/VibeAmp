@@ -64,7 +64,7 @@ type Runner struct {
 	MaxTurns int
 	// TimeLimit is the default wall-clock cap for one run.
 	TimeLimit time.Duration
-	// MaxConcurrent caps simultaneous runs. Zero means 2.
+	// MaxConcurrent caps simultaneous runs. Zero means 5.
 	MaxConcurrent int
 
 	once    sync.Once
@@ -82,7 +82,7 @@ func (r *Runner) acquire(task Task) (release func(), err error) {
 	r.once.Do(func() {
 		n := r.MaxConcurrent
 		if n <= 0 {
-			n = 2
+			n = 5
 		}
 		r.slots = make(chan struct{}, n)
 	})

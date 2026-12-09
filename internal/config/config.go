@@ -41,7 +41,7 @@ func FromEnv() (Config, error) {
 		HTTPAddr:      strings.TrimSpace(os.Getenv("VIBE_MCP_HTTP")),
 		Token:         strings.TrimSpace(os.Getenv("VIBE_MCP_TOKEN")),
 		MaxTurns:      12,
-		MaxConcurrent: 2,
+		MaxConcurrent: 5,
 		TimeLimit:     15 * time.Minute,
 	}
 	cfg.StateDir = envOr("VIBE_STATE_DIR", cfg.VibeHome)

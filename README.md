@@ -286,7 +286,7 @@ instead and point the proxy at that port.
 | `VIBE_STATE_DIR` | `VIBE_HOME` | Location of `usage.jsonl` and temporary runs. |
 | `VIBE_MODEL` | Vibe default | Default model alias, for example `mistral-medium-3.5`. |
 | `VIBE_READ_ONLY` | `false` | Forbids writing tasks. |
-| `VIBE_MAX_CONCURRENT` | `2` | Parallel runs (1–16); at most one `code`/`refactor` run. |
+| `VIBE_MAX_CONCURRENT` | `5` | Parallel runs (1–16); at most one `code`/`refactor` run. |
 | `VIBE_MAX_TURNS` | `12` | Default turn limit (1–60). |
 | `VIBE_TIME_LIMIT` | `900` | Default time limit in seconds (30–3600). |
 | `VIBE_MCP_HTTP` | empty | HTTP listen address, for example `:8765`. Empty means stdio. |
@@ -330,6 +330,6 @@ make run
   `paths` it has only what is in the prompt.
 - A resumed session returns its full history; the last assistant message of the
   run counts as the answer.
-- Parallel runs are capped (`VIBE_MAX_CONCURRENT`, default 2), and at most one
+- Parallel runs are capped (`VIBE_MAX_CONCURRENT`, default 5), and at most one
   `code`/`refactor` run is active at a time. When the bridge is busy, the tool
   answers immediately with an error instead of waiting.

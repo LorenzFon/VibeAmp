@@ -24,8 +24,8 @@ func TestDefaults(t *testing.T) {
 	if cfg.Workspace != dir {
 		t.Errorf("workspace = %q, want cwd %q", cfg.Workspace, dir)
 	}
-	if cfg.MaxConcurrent != 2 {
-		t.Errorf("max concurrent = %d, want 2", cfg.MaxConcurrent)
+	if cfg.MaxConcurrent != 5 {
+		t.Errorf("max concurrent = %d, want 5", cfg.MaxConcurrent)
 	}
 	if cfg.MaxTurns != 12 || cfg.TimeLimit != 15*time.Minute {
 		t.Errorf("limits = %d turns / %s", cfg.MaxTurns, cfg.TimeLimit)
