@@ -3,8 +3,11 @@ services:
     build: .
     image: vibe-mcp:local
     init: true
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
+      MISTRAL_API_KEY: ${MISTRAL_API_KEY:?set MISTRAL_API_KEY in .env}
       VIBE_MCP_HTTP: ":8765"
       VIBE_MCP_TOKEN: ${VIBE_MCP_TOKEN:?set VIBE_MCP_TOKEN in .env}
     ports:

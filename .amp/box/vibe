@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+release=$(dirname "$0")
+# Select the packaged app server explicitly: its generated shebang still
+# points at the build directory, so run it with this release's Python.
+exec "$release/python/bin/python3.14" -IB -c '
+import sys
+from pathlib import Path
+from vibe.cli.launcher import exec_rust_cli
+
+app_server = Path(sys.executable).parent.parent / "lib/python3.14/site-packages/bin/vibe-app-server"
+exec_rust_cli(sys.argv[1:], app_server_cmd=[sys.executable, "-IB", str(app_server)])
+' "$@"

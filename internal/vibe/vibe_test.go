@@ -72,7 +72,7 @@ func TestArgsCodeAutoApproves(t *testing.T) {
 	r := &Runner{Bin: "vibe"}
 	args := r.args(Request{Task: TaskCode, Prompt: "x", SessionID: "s1", Thinking: "high"}, "/w", "/e", 5, time.Minute)
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"--auto-approve", "--trust", "--resume s1", "--thinking high", "--output json", "-p"} {
+	for _, want := range []string{"--auto-approve", "--trust", "--resume s1", "--thinking high", "--output streaming", "-p"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("code args missing %q: %s", want, joined)
 		}
@@ -184,6 +184,36 @@ func TestParseMessages(t *testing.T) {
 	}
 	if len(res.DeniedTools) != 1 || res.DeniedTools[0] != "file_system.bash" {
 		t.Errorf("denied = %v", res.DeniedTools)
+	}
+}
+
+func TestParseMessagesStreamingKeepsLatestEntry(t *testing.T) {
+	// --output streaming prints one entry per line; a repeated id is an
+	// update of the same entry and must not count twice.
+	data := []byte(`{"id":"e1","type":"effect","sessionId":"s","detail":{"toolName":"file_system.bash"},"state":{"status":"running"}}
+{"id":"a1","type":"message","role":"assistant","sessionId":"s","content":[{"type":"text","text":"draft"}]}
+{"id":"e1","type":"effect","sessionId":"s","detail":{"toolName":"file_system.bash"},"state":{"status":"failed","decision":"deny"}}
+{"id":"a2","type":"message","role":"assistant","sessionId":"s","content":[{"type":"text","text":"final"}]}
+`)
+	res := applyMessages(Result{Task: TaskAnalyze}, parseMessages(data))
+	if res.Answer != "final" || res.ToolCalls != 1 {
+		t.Errorf("answer = %q, tool calls = %d; want final and 1", res.Answer, res.ToolCalls)
+	}
+	if len(res.DeniedTools) != 1 || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "pass more paths") {
+		t.Errorf("denied = %v, warnings = %v", res.DeniedTools, res.Warnings)
+	}
+}
+
+func TestProgressWriterReportsEffectsAcrossWrites(t *testing.T) {
+	var got []string
+	w := &progressWriter{report: func(s string) { got = append(got, s) }}
+	line := `{"id":"e1","type":"effect","detail":{"toolName":"file_system.read_file","display":{"summary":"Reading main.go"}}}` + "\n"
+	msg := `{"id":"m1","type":"message","role":"assistant"}` + "\n"
+	// A line split across writes must be reported once, when it completes.
+	w.Write([]byte(line[:20]))
+	w.Write([]byte(line[20:] + msg))
+	if len(got) != 1 || got[0] != "file_system.read_file" {
+		t.Fatalf("progress = %q", got)
 	}
 }
 

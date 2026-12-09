@@ -10,7 +10,7 @@ import (
 func TestDefaults(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	for _, key := range []string{"VIBE_BIN", "VIBE_WORKSPACE", "VIBE_HOME", "VIBE_STATE_DIR", "VIBE_MODEL", "VIBE_READ_ONLY", "VIBE_MAX_TURNS", "VIBE_TIME_LIMIT", "VIBE_MCP_HTTP", "VIBE_MCP_TOKEN"} {
+	for _, key := range []string{"VIBE_BIN", "VIBE_WORKSPACE", "VIBE_HOME", "VIBE_MODEL", "VIBE_READ_ONLY", "VIBE_MAX_TURNS", "VIBE_TIME_LIMIT", "VIBE_MCP_HTTP", "VIBE_MCP_TOKEN"} {
 		t.Setenv(key, "")
 	}
 
@@ -50,9 +50,6 @@ func TestOverrides(t *testing.T) {
 	}
 	if !cfg.ReadOnly || cfg.MaxTurns != 30 || cfg.TimeLimit != 120*time.Second || cfg.Token != "secret" {
 		t.Fatalf("cfg = %+v", cfg)
-	}
-	if cfg.StateDir != cfg.VibeHome {
-		t.Errorf("state dir = %q, want vibe home %q", cfg.StateDir, cfg.VibeHome)
 	}
 }
 

@@ -1,0 +1,7 @@
+build: bash .amp/box/build.sh
+source: false
+artifacts: [bin/box]
+services:
+  vibe-mcp:
+    cwd: bin/box
+    command: ./start

@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+: "${PORT:?Amp Boxes must provide PORT}"
+: "${AMP_DEPLOYMENT_DATA_DIRECTORY:?Amp Boxes must provide a persistent data directory}"
+: "${VIBE_MCP_TOKEN:?set VIBE_MCP_TOKEN as a deployment secret}"
+: "${MISTRAL_API_KEY:?set MISTRAL_API_KEY as a deployment secret}"
+
+release=$(pwd -P)
+export VIBE_BIN="$release/vibe"
+export VIBE_HOME="$AMP_DEPLOYMENT_DATA_DIRECTORY/vibe"
+export VIBE_WORKSPACE="$AMP_DEPLOYMENT_DATA_DIRECTORY/workspace"
+mkdir -p "$VIBE_HOME" "$VIBE_WORKSPACE"
+
+exec "$release/vibe-mcp" --http "0.0.0.0:$PORT"

@@ -43,7 +43,7 @@ func main() {
 		Bin:           cfg.VibeBin,
 		Workspace:     cfg.Workspace,
 		Home:          cfg.VibeHome,
-		StateDir:      cfg.StateDir,
+		StateDir:      cfg.VibeHome,
 		Model:         cfg.Model,
 		ReadOnly:      cfg.ReadOnly,
 		MaxTurns:      cfg.MaxTurns,

@@ -15,7 +15,6 @@ type Config struct {
 	VibeBin       string
 	Workspace     string
 	VibeHome      string
-	StateDir      string
 	Model         string
 	ReadOnly      bool
 	MaxTurns      int
@@ -44,7 +43,6 @@ func FromEnv() (Config, error) {
 		MaxConcurrent: 5,
 		TimeLimit:     15 * time.Minute,
 	}
-	cfg.StateDir = envOr("VIBE_STATE_DIR", cfg.VibeHome)
 
 	if raw := strings.TrimSpace(os.Getenv("VIBE_READ_ONLY")); raw != "" {
 		readOnly, err := strconv.ParseBool(raw)

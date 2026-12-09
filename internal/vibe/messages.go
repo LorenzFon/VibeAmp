@@ -1,15 +1,17 @@
 package vibe
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 )
 
-// entry is one journal record from `vibe --output json`. Message records carry
+// entry is one journal record from `vibe --output streaming` or `json`. Message records carry
 // a role; effect records carry the tool call instead.
 type entry struct {
+	ID        string `json:"id"`
 	Type      string `json:"type"`
 	Role      string `json:"role"`
 	SessionID string `json:"sessionId"`
@@ -44,16 +46,57 @@ type exportConfig struct {
 	ActiveModel string `json:"active_model"`
 }
 
+// parseMessages reads the journal Vibe prints: a JSON array (`--output json`)
+// or one entry per line (`--output streaming`). A line that repeats an entry
+// id replaces the earlier version of that entry.
 func parseMessages(data []byte) []entry {
 	data = []byte(strings.TrimSpace(string(data)))
-	if len(data) == 0 || data[0] != '[' {
+	if len(data) == 0 {
 		return nil
+	}
+	if data[0] == '[' {
+		var entries []entry
+		if err := json.Unmarshal(data, &entries); err != nil {
+			return nil
+		}
+		return entries
 	}
 	var entries []entry
-	if err := json.Unmarshal(data, &entries); err != nil {
-		return nil
+	index := map[string]int{}
+	for _, line := range strings.Split(string(data), "\n") {
+		var e entry
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			continue
+		}
+		if i, ok := index[e.ID]; ok && e.ID != "" {
+			entries[i] = e
+			continue
+		}
+		index[e.ID] = len(entries)
+		entries = append(entries, e)
 	}
 	return entries
+}
+
+// progressWriter reports tool names without forwarding command lines or file content.
+type progressWriter struct {
+	report  func(string)
+	partial []byte
+}
+
+func (w *progressWriter) Write(p []byte) (int, error) {
+	w.partial = append(w.partial, p...)
+	for {
+		i := bytes.IndexByte(w.partial, '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		var e entry
+		if json.Unmarshal(w.partial[:i], &e) == nil && e.Type == "effect" && e.Detail.ToolName != "" {
+			w.report(e.Detail.ToolName)
+		}
+		w.partial = w.partial[i+1:]
+	}
 }
 
 func applyMessages(result Result, entries []entry) Result {
@@ -87,8 +130,11 @@ func applyMessages(result Result, entries []entry) Result {
 	}
 	sort.Strings(result.DeniedTools)
 	if len(result.DeniedTools) > 0 {
-		result.Warnings = append(result.Warnings,
-			fmt.Sprintf("vibe was denied these tool calls: %s", strings.Join(result.DeniedTools, ", ")))
+		msg := fmt.Sprintf("vibe was denied these tool calls: %s", strings.Join(result.DeniedTools, ", "))
+		if result.Task == TaskAnalyze {
+			msg += " (analysis is read-only; pass more paths if the answer lacks context)"
+		}
+		result.Warnings = append(result.Warnings, msg)
 	}
 	return result
 }

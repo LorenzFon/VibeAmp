@@ -52,6 +52,8 @@ type UsageReport struct {
 	Workspace    string      `json:"workspace"`
 	ReadOnly     bool        `json:"read_only"`
 	DefaultModel string      `json:"default_model,omitempty"`
+	Running      int         `json:"running"`
+	MaxRunning   int         `json:"max_running"`
 	Today        Totals      `json:"today"`
 	Last7Days    Totals      `json:"last_7_days"`
 	Total        Totals      `json:"total"`
@@ -91,6 +93,8 @@ func (r *Runner) Usage(ctx context.Context) UsageReport {
 		Workspace:    r.Workspace,
 		ReadOnly:     r.ReadOnly,
 		DefaultModel: r.Model,
+		Running:      r.running(),
+		MaxRunning:   cap(r.slots),
 		Note: "Runs go through the Vibe CLI in headless mode (`vibe -p`) and count against the Vibe plan allowance. " +
 			"Vibe has no headless endpoint for the remaining quota; see the plan gauge in the Mistral console under Code > Vibe. " +
 			"These numbers cover runs of this bridge only.",
@@ -165,6 +169,7 @@ func (u UsageReport) Summarize() string {
 	if u.DefaultModel != "" {
 		fmt.Fprintf(&b, " · default model %s", u.DefaultModel)
 	}
+	fmt.Fprintf(&b, "\nrunning now %d of %d", u.Running, u.MaxRunning)
 	b.WriteString("\n\n")
 	row := func(label string, t Totals) {
 		fmt.Fprintf(&b, "%-9s %3d runs  %d in / %d out tokens  $%.4f\n", label, t.Runs, t.InputTokens, t.OutputTokens, t.CostUSD)

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,11 +30,18 @@ cat > "$out/export.json" <<'JSON'
 {"outcome":"finished","session_id":"sess-test","usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15},"cost_usd":0.002,"steps":2,"exit_code":0,"config":{"active_model":"mock"}}
 JSON
 cat <<'JSON'
-[{"type":"message","role":"assistant","sessionId":"sess-test","content":[{"type":"text","text":"fake answer"}]}]
+{"id":"e1","type":"effect","sessionId":"sess-test","detail":{"toolName":"file_system.read_file","display":{"summary":"Reading main.go"}},"state":{"status":"completed","decision":"execute"}}
+{"id":"m1","type":"message","role":"assistant","sessionId":"sess-test","content":[{"type":"text","text":"fake answer"}]}
 JSON
+sleep 0.1
 `
 
 func newTestSession(t *testing.T, readOnly bool) (*mcp.ClientSession, *vibe.Runner) {
+	t.Helper()
+	return newTestSessionWithClient(t, readOnly, nil)
+}
+
+func newTestSessionWithClient(t *testing.T, readOnly bool, opts *mcp.ClientOptions) (*mcp.ClientSession, *vibe.Runner) {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "vibe")
@@ -60,7 +68,7 @@ func newTestSession(t *testing.T, readOnly bool) (*mcp.ClientSession, *vibe.Runn
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ss.Close() })
-	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, opts)
 	cs, err := client.Connect(ctx, clientTransport, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -80,25 +88,65 @@ func TestToolsAreRegistered(t *testing.T) {
 		if tool.Description == "" {
 			t.Errorf("tool %s has no description", tool.Name)
 		}
-		if tool.Name == "vibe_delegate" {
+		if tool.Name == "vibe_code" {
 			schema, _ := json.Marshal(tool.InputSchema)
-			for _, want := range []string{`"task"`, `"prompt"`, `"required"`} {
+			for _, want := range []string{`"required":["prompt"]`, `"refactor"`, `"session_id"`, `"maximum":3600`, `bridge default (12 turns, 900 seconds)`} {
 				if !strings.Contains(string(schema), want) {
-					t.Errorf("delegate schema missing %s: %s", want, schema)
+					t.Errorf("vibe_code schema missing %s: %s", want, schema)
 				}
 			}
 		}
 	}
-	if len(names) != 2 || names[0] != "vibe_delegate" || names[1] != "vibe_usage" {
+	if strings.Join(names, ",") != "vibe_analyze,vibe_code,vibe_usage" {
 		t.Fatalf("tools = %v", names)
+	}
+}
+
+func TestReadOnlyBridgeHidesVibeCode(t *testing.T) {
+	cs, _ := newTestSession(t, true)
+	var names []string
+	for tool, err := range cs.Tools(t.Context(), nil) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, tool.Name)
+	}
+	if strings.Join(names, ",") != "vibe_analyze,vibe_usage" {
+		t.Fatalf("read-only tools = %v", names)
+	}
+}
+
+func TestDelegateReportsProgress(t *testing.T) {
+	var mu sync.Mutex
+	var messages []string
+	cs, _ := newTestSessionWithClient(t, false, &mcp.ClientOptions{
+		ProgressNotificationHandler: func(_ context.Context, req *mcp.ProgressNotificationClientRequest) {
+			mu.Lock()
+			messages = append(messages, req.Params.Message)
+			mu.Unlock()
+		},
+	})
+	params := &mcp.CallToolParams{
+		Name:      "vibe_analyze",
+		Arguments: map[string]any{"prompt": "look"},
+	}
+	params.SetProgressToken("tok")
+	res, err := cs.CallTool(t.Context(), params)
+	if err != nil || res.IsError {
+		t.Fatalf("call = %v %+v", err, res)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(messages) < 2 || !strings.Contains(strings.Join(messages, "\n"), "file_system.read_file") {
+		t.Fatalf("progress messages = %q, want a start and the tool call", messages)
 	}
 }
 
 func TestDelegateReturnsAnswerAndMetrics(t *testing.T) {
 	cs, _ := newTestSession(t, false)
 	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{
-		Name:      "vibe_delegate",
-		Arguments: map[string]any{"task": "analyze", "prompt": "look at the code"},
+		Name:      "vibe_analyze",
+		Arguments: map[string]any{"prompt": "look at the code"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +155,7 @@ func TestDelegateReturnsAnswerAndMetrics(t *testing.T) {
 		t.Fatalf("tool error: %+v", res.Content)
 	}
 	text := res.Content[0].(*mcp.TextContent).Text
-	for _, want := range []string{"fake answer", "session `sess-test`", "tokens 10 in / 5 out", "$0.0020"} {
+	for _, want := range []string{"fake answer", "session_id `sess-test`", "tokens 10 in / 5 out", "$0.0020"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("result text missing %q:\n%s", want, text)
 		}
@@ -125,34 +173,17 @@ func TestDelegateReturnsAnswerAndMetrics(t *testing.T) {
 	}
 }
 
-func TestDelegateRejectsUnknownTask(t *testing.T) {
+func TestDelegateRejectsUnknownArgument(t *testing.T) {
 	cs, _ := newTestSession(t, false)
 	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{
-		Name:      "vibe_delegate",
-		Arguments: map[string]any{"task": "review", "prompt": "x"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !res.IsError {
-		t.Fatalf("unknown task was accepted: %+v", res.Content)
-	}
-	if text := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "unknown task") {
-		t.Errorf("error text = %q", text)
-	}
-}
-
-func TestDelegateReadOnlyRefusesWrites(t *testing.T) {
-	cs, _ := newTestSession(t, true)
-	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{
-		Name:      "vibe_delegate",
+		Name:      "vibe_code",
 		Arguments: map[string]any{"task": "code", "prompt": "x"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "read-only") {
-		t.Fatalf("read-only bridge result: %+v", res)
+	if !res.IsError {
+		t.Fatalf("unknown argument was accepted: %+v", res.Content)
 	}
 }
 
@@ -183,9 +214,8 @@ func TestFormatResultJoinsChangedFiles(t *testing.T) {
 		Answer:       "done",
 		SessionID:    "s",
 		ChangedFiles: []string{"a.go", "b.go"},
-		DiffStat:     " a.go | 2 ++",
 	})
-	for _, want := range []string{"done", "changed: a.go, b.go", "a.go | 2 ++"} {
+	for _, want := range []string{"done", "changed, uncommitted: a.go, b.go"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("formatted result missing %q:\n%s", want, text)
 		}

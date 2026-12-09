@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -73,12 +74,16 @@ type Runner struct {
 }
 
 // ErrBusy is returned when the bridge is already running its maximum number of
-// delegations, or a writing run is active in the workspace.
-var ErrBusy = errors.New("vibe bridge is busy: too many runs in progress, or another code/refactor run is active; retry later")
+// delegations, or a writing run is active in the workspace. The two cases
+// wrap it with their own next step.
+var ErrBusy = errors.New("vibe bridge is busy")
 
-// acquire reserves a run slot, and the workspace write lock for tasks that
-// edit files. It fails fast instead of queueing, so clients get an answer.
-func (r *Runner) acquire(task Task) (release func(), err error) {
+var (
+	errSlotsFull   = fmt.Errorf("%w: all run slots (VIBE_MAX_CONCURRENT) are in use; retry when a running delegation has returned", ErrBusy)
+	errWriteActive = fmt.Errorf("%w: another vibe_code run is changing the workspace; retry after it returns, or use vibe_analyze, which can run alongside it", ErrBusy)
+)
+
+func (r *Runner) initSlots() {
 	r.once.Do(func() {
 		n := r.MaxConcurrent
 		if n <= 0 {
@@ -86,17 +91,29 @@ func (r *Runner) acquire(task Task) (release func(), err error) {
 		}
 		r.slots = make(chan struct{}, n)
 	})
+}
+
+// running reports how many delegations hold a run slot right now.
+func (r *Runner) running() int {
+	r.initSlots()
+	return len(r.slots)
+}
+
+// acquire reserves a run slot, and the workspace write lock for tasks that
+// edit files. It fails fast instead of queueing, so clients get an answer.
+func (r *Runner) acquire(task Task) (release func(), err error) {
+	r.initSlots()
 	select {
 	case r.slots <- struct{}{}:
 	default:
-		return nil, ErrBusy
+		return nil, errSlotsFull
 	}
 	if task == TaskAnalyze {
 		return func() { <-r.slots }, nil
 	}
 	if !r.writeMu.TryLock() {
 		<-r.slots
-		return nil, ErrBusy
+		return nil, errWriteActive
 	}
 	return func() { r.writeMu.Unlock(); <-r.slots }, nil
 }
@@ -112,6 +129,8 @@ type Request struct {
 	MaxTurns  int
 	TimeLimit time.Duration
 	SessionID string
+	// Progress, when set, receives tool names from Vibe's streaming journal.
+	Progress func(string)
 }
 
 // Usage is the token usage Vibe reports for a run.
@@ -136,7 +155,6 @@ type Result struct {
 	ToolCalls    int
 	DeniedTools  []string
 	ChangedFiles []string
-	DiffStat     string
 	Duration     time.Duration
 	Warnings     []string
 }
@@ -157,7 +175,7 @@ func (e *RunError) Error() string {
 		detail = "no output"
 	}
 	msg := fmt.Sprintf("vibe exited with code %d: %s", e.ExitCode, detail)
-	if hint := authHint(e.Stderr); hint != "" {
+	if hint := runErrorHint(e.Stderr); hint != "" {
 		msg += " (" + hint + ")"
 	}
 	return msg
@@ -165,9 +183,11 @@ func (e *RunError) Error() string {
 
 func (e *RunError) Unwrap() error { return e.Err }
 
-func authHint(stderr string) string {
+func runErrorHint(stderr string) string {
 	s := strings.ToLower(stderr)
 	switch {
+	case strings.Contains(s, "session not found"):
+		return "check session_id, workdir and the Vibe home volume; omit session_id to start a new session"
 	case strings.Contains(s, "missing") && strings.Contains(s, "api_key"):
 		return "set MISTRAL_API_KEY to a key from chat.mistral.ai/code/extensions"
 	case strings.Contains(s, "unauthorized"), strings.Contains(s, "401"), strings.Contains(s, "invalid api key"):
@@ -230,6 +250,9 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 	cmd.Stdin = strings.NewReader(prompt)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
+	if req.Progress != nil {
+		cmd.Stdout = io.MultiWriter(&stdout, &progressWriter{report: req.Progress})
+	}
 	cmd.Stderr = &stderr
 
 	before := snapshotWorktree(workdir)
@@ -244,9 +267,6 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 	after := snapshotWorktree(workdir)
 	changed := changedSince(before, after)
 	result.ChangedFiles = displayFiles(workdir, after.root, changed)
-	if len(changed) > 0 {
-		result.DiffStat = after.stat
-	}
 	if after.root == "" && req.Task != TaskAnalyze {
 		result.Warnings = append(result.Warnings, "workspace is not a git repository; changed files are not reported")
 	}
@@ -410,7 +430,9 @@ func validatePaths(paths []string) error {
 func (r *Runner) args(req Request, workdir, exportDir string, turns int, limit time.Duration) []string {
 	args := []string{
 		"--workdir", workdir,
-		"--output", "json",
+		// One journal entry per line, so tool calls can be reported as
+		// progress while the run is still going.
+		"--output", "streaming",
 		"--output-dir", exportDir,
 		"--max-turns", strconv.Itoa(turns),
 		"--time-limit", strconv.Itoa(int(limit.Seconds())),
@@ -563,8 +585,8 @@ var taskInstructions = map[Task]string{
 - Do not commit, push, or rewrite git history.
 - Finish with a summary of the refactor and the behavior you deliberately preserved.`,
 	TaskAnalyze: `You are the analysis agent for this repository. Work read-only.
-- You cannot edit files, run commands, or search the repository. Read the files the task names.
-- If you need a file that is not listed, name it in your answer instead of guessing at its contents.
+- You cannot edit files, run commands, or search file contents. Read files with read_file; read_file on a directory lists its entries.
+- Start with the files the task names. If you could not find a file you needed, name it in your answer instead of guessing at its contents.
 - Cite files and line numbers for every important claim.
 - Separate verified findings from assumptions and open questions.
 - Finish with concrete, prioritized recommendations.`,
@@ -596,7 +618,6 @@ type fileState struct {
 type worktree struct {
 	root  string
 	files map[string]fileState
-	stat  string
 }
 
 type statusEntry struct {
@@ -651,18 +672,6 @@ func snapshotWorktree(dir string) worktree {
 		wt.files[entry.path] = state
 	}
 
-	var stat strings.Builder
-	for _, args := range [][]string{{"diff", "--stat"}, {"diff", "--cached", "--stat"}} {
-		out, _ := exec.Command("git", append([]string{"-C", wt.root}, args...)...).Output()
-		if s := strings.TrimSpace(string(out)); s != "" {
-			stat.WriteString(s)
-			stat.WriteString("\n")
-		}
-	}
-	wt.stat = strings.TrimSpace(stat.String())
-	if len(wt.stat) > 4000 {
-		wt.stat = "…\n" + wt.stat[len(wt.stat)-4000:]
-	}
 	return wt
 }
 
