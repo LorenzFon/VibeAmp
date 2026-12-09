@@ -1,81 +1,113 @@
 # VibeAmp
 
-VibeAmp stellt Mistral Vibe als MCP-Server in Amp bereit. Der Server ist in Go
-geschrieben, läuft als Docker-Container und gibt Coding-, Refactoring- und
-Analyse-Aufgaben an die Vibe-CLI weiter. Die Aufrufe laufen über die Vibe-CLI
-und damit über das Vibe-Code-Kontingent deines Mistral-Plans.
+VibeAmp exposes Mistral Vibe to Amp as an MCP server. It is written in Go, runs
+as a Docker container, and hands coding, refactoring, and analysis tasks to the
+Vibe CLI. Every delegation runs through the Vibe CLI itself, not through the
+chat API directly.
 
 ```
-Amp ──MCP (stdio oder HTTP)──> vibe-mcp ──exec──> vibe … --output json -p   (Prompt über stdin)
-                                   │                        │
-                                   │                        └──> Mistral API (Vibe-Kontingent)
-                                   └──> usage.jsonl (Runs, Tokens, Kosten)
+Amp ──MCP (stdio or HTTP)──> vibe-mcp ──exec──> vibe … --output json -p   (prompt on stdin)
+                                 │                        │
+                                 │                        └──> Mistral API
+                                 └──> usage.jsonl (runs, tokens, cost)
 ```
 
 ## Tools
 
-| Tool | Zweck |
+| Tool | Purpose |
 | --- | --- |
-| `vibe_delegate` | Delegiert eine Aufgabe. `task` wählt `code`, `refactor` oder `analyze`. Optional: `paths`, `workdir`, `model`, `thinking`, `max_turns`, `time_limit_seconds`, `session_id`. |
-| `vibe_usage` | Zeigt Vibe-Version, Authentifizierung, Workspace und den Verbrauch dieses Bridges: heute, letzte 7 Tage, gesamt. |
+| `vibe_delegate` | Delegates a task. `task` is `code`, `refactor`, or `analyze`. Optional: `paths`, `workdir`, `model`, `thinking`, `max_turns`, `time_limit_seconds`, `session_id`. |
+| `vibe_usage` | Reports the Vibe version, authentication source, workspace, and what this bridge has used: today, last 7 days, total. |
 
-`code` und `refactor` ändern Dateien im eingebundenen Repository und dürfen
-Shell-Befehle ausführen. `analyze` ist lesend: Vibe bekommt keine Editier- und
-keine Shell-Tools (`edit`, `write_file`, `bash` sind deaktiviert), lädt keine
-Projektkonfiguration aus `.vibe/` und liefert Fundstellen mit Datei- und
-Zeilenbezug. Eine repoweite Suche gibt es dabei nicht: Übergib die zu
-untersuchenden `paths`, Verzeichnisse werden als Dateiliste in den Prompt
-aufgenommen.
+`code` and `refactor` change files in the mounted repository and may run shell
+commands. `analyze` is read-only: Vibe gets no editing or shell tools (`edit`,
+`write_file`, and `bash` are disabled), does not load project configuration from
+`.vibe/`, and reports findings with file and line references. There is no
+repo-wide search in this mode: pass the `paths` to inspect, and directories are
+expanded into a file list in the prompt.
 
-Jeder Lauf liefert Antwort, Session-ID, Tokens, Kosten und die Dateien, die der
-Lauf im Working Tree geändert, neu angelegt oder gelöscht hat. Pfade im Ergebnis
-sind relativ zum übergebenen `workdir`. Ohne Git-Workspace entfällt die
-Dateiliste und der Lauf vermerkt das als Warnung. Mit `session_id` setzt du eine
-Delegation fort.
-Der Tool-Aufruf blockiert, bis Vibe fertig ist; `time_limit_seconds` begrenzt
-die Laufzeit (Default 900, Maximum 3600). Wird der Aufruf abgebrochen, beendet
-der Bridge Vibe per SIGTERM, sodass Export und Session-ID erhalten bleiben und
-du mit `session_id` fortsetzen kannst.
+Every run returns the answer, session ID, tokens, cost, and the files the run
+changed, created, or deleted in the working tree. Paths in the result are
+relative to the `workdir` you passed. Without a Git workspace the file list is
+omitted and the run adds a warning. Continue a delegation with `session_id`.
 
-## Kontingent
+The tool call blocks until Vibe finishes. `time_limit_seconds` bounds the run
+(default 900, maximum 3600). If the call is cancelled, the bridge stops Vibe
+with SIGTERM, so the export and session ID survive and you can resume with
+`session_id`.
 
-Der Container ruft `vibe` auf, nicht die Chat-API direkt. Für jede Delegation
-startet er exakt den Headless-Modus `vibe -p`; der Prompt kommt über stdin, wie
-in der Vibe-Doku beschrieben. Das hält ihn aus der Prozessliste heraus und
-umgeht Argument-Limits sowie Flag-Verwechslungen. Es gibt keinen direkten API-Pfad. Deshalb zählen die Läufe gegen das Vibe-Code-Kontingent
-deines Plans (Free, Pro, Team oder Enterprise). Der API-Key aus [Code › Vibe CLI](https://chat.mistral.ai/code/extensions)
-funktioniert für alle diese Pläne.
+## Quota
 
-Vibe hat keinen Headless-Endpunkt für das Restkontingent. Den aktuellen Stand
-zeigt das Mistral-Konsolen-Gauge; `vibe_usage` zählt nur, was dieser Bridge
-selbst verbraucht hat, und speichert das in `usage.jsonl` unter `VIBE_STATE_DIR`.
+For each delegation the bridge starts exactly the headless mode `vibe -p`, with
+the prompt on stdin as the Vibe docs describe. This keeps the prompt out of the
+process list and avoids argument limits and flag confusion. There is no direct
+API path. Create the API key under
+[Code › Vibe CLI](https://chat.mistral.ai/code/extensions), not in Studio.
 
-## Schnellstart
+Mistral meters usage by harness. Since 1 December 2026, usage through
+third-party coding tools counts against the monthly API allowance instead of the
+Vibe allowance. This bridge runs Mistral's own CLI, so its requests should count
+as Vibe usage. That is an inference from Mistral's public statements, not
+something Mistral confirms for wrappers. After the first real run, check in the
+Mistral Admin Panel whether the Vibe or the API usage went up. Do not put a
+proxy between the CLI and Mistral that rewrites request metadata, because
+Mistral recognizes its harness by that metadata.
 
-1. Key unter [Code › Vibe CLI](https://chat.mistral.ai/code/extensions) erzeugen.
-2. `.env` anlegen und den Key eintragen:
+Vibe has no headless endpoint for the remaining quota. The plan gauge in the
+Mistral console shows it. `vibe_usage` only counts what this bridge used and
+stores it in `usage.jsonl` under `VIBE_STATE_DIR`.
+
+## Prebuilt image (GHCR)
+
+A GitHub Actions workflow tests the code and publishes a multi-arch image
+(`linux/amd64`, `linux/arm64`) to GitHub Container Registry on every push to
+`main` and on `v*` tags:
+
+```
+ghcr.io/lorenzfon/vibeamp:latest      # latest main
+ghcr.io/lorenzfon/vibeamp:sha-<short> # a specific commit
+ghcr.io/lorenzfon/vibeamp:1.2.3       # a release tag v1.2.3
+```
+
+The repository is private, so the package is private too. On the server, log in
+once with a personal access token that has the `read:packages` scope:
+
+```bash
+echo "$GHCR_TOKEN" | docker login ghcr.io -u LorenzFon --password-stdin
+docker pull ghcr.io/lorenzfon/vibeamp:latest
+```
+
+To pull without a login, make the package public under the repository's
+Packages settings. The image contains no secrets; keys come from `.env` at run
+time. Use the image anywhere this README says `vibe-mcp`, for example
+`docker run --rm -i --init … ghcr.io/lorenzfon/vibeamp:latest`.
+
+## Quick start
+
+1. Create a key under [Code › Vibe CLI](https://chat.mistral.ai/code/extensions).
+2. Create `.env` and add the key:
 
    ```bash
    cp env.example .env
    ```
 
-3. Image bauen:
+3. Build the image:
 
    ```bash
    docker build -t vibe-mcp .
    ```
 
-4. In Amp registrieren. Der Container spricht standardmäßig MCP über stdio:
+4. Register it in Amp. The container speaks MCP over stdio by default:
 
    ```bash
    amp mcp add vibe -- docker run --rm -i --init \
-     --env-file /absoluter/pfad/zu/.env \
-     -v /absoluter/pfad/zum/repo:/workspace \
+     --env-file /absolute/path/to/.env \
+     -v /absolute/path/to/repo:/workspace \
      -v vibe-home:/data/vibe \
      vibe-mcp
    ```
 
-   Alternativ in `~/.config/amp/settings.json`:
+   Or in `~/.config/amp/settings.json`:
 
    ```json
    {
@@ -84,8 +116,8 @@ selbst verbraucht hat, und speichert das in `usage.jsonl` unter `VIBE_STATE_DIR`
          "command": "docker",
          "args": [
            "run", "--rm", "-i", "--init",
-           "--env-file", "/absoluter/pfad/zu/.env",
-           "-v", "/absoluter/pfad/zum/repo:/workspace",
+           "--env-file", "/absolute/path/to/.env",
+           "-v", "/absolute/path/to/repo:/workspace",
            "-v", "vibe-home:/data/vibe",
            "vibe-mcp"
          ]
@@ -94,90 +126,91 @@ selbst verbraucht hat, und speichert das in `usage.jsonl` unter `VIBE_STATE_DIR`
    }
    ```
 
-   Das Named Volume `vibe-home` hält Vibe-Sessions und vertraute Ordner über
-   Container-Neustarts hinweg.
+   The named volume `vibe-home` keeps Vibe sessions and trusted folders across
+   container restarts.
 
-5. Im Thread delegieren, zum Beispiel:
+5. Delegate from a thread, for example:
 
-   > Analysiere `internal/server` mit Vibe und nenne die drei riskantesten Stellen.
+   > Analyze `internal/server` with Vibe and name the three riskiest spots.
 
-   > Lass Vibe den Parser in `internal/parser` refaktorieren und danach die Tests laufen.
+   > Have Vibe refactor the parser in `internal/parser`, then run the tests.
 
-Unter Linux läuft der Container als UID 1000. Hat dein Benutzer eine andere UID,
-starte ihn mit deinen IDs und einem State-Verzeichnis, das dir gehört:
+On Linux the container runs as UID 1000. If your user has a different UID, start
+it with your IDs and a state directory you own:
 
 ```bash
 mkdir -p ~/.vibe-mcp
 docker run --rm -i --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
-  --env-file /absoluter/pfad/zu/.env \
-  -v /absoluter/pfad/zum/repo:/workspace \
+  --env-file /absolute/path/to/.env \
+  -v /absolute/path/to/repo:/workspace \
   -v "$HOME/.vibe-mcp:/data/vibe" \
   vibe-mcp
 ```
 
-## HTTP-Modus lokal
+## HTTP mode, local
 
-Für andere Clients im selben Rechner kann der Container Streamable HTTP
-sprechen. Der Server startet im HTTP-Modus nur mit gesetztem Token:
+For other clients on the same machine the container can speak streamable HTTP.
+In HTTP mode the server only starts with a token set:
 
 ```bash
-cp env.example .env          # MISTRAL_API_KEY und VIBE_MCP_TOKEN eintragen
-mkdir -p workspace           # Repos, die Vibe bearbeiten darf
+cp env.example .env          # set MISTRAL_API_KEY and VIBE_MCP_TOKEN
+mkdir -p workspace           # repos Vibe may edit
 docker compose up --build
 ```
 
-- MCP-Endpunkt: `http://localhost:8765/mcp`
+- MCP endpoint: `http://localhost:8765/mcp`
 - Health: `http://localhost:8765/healthz`
-- Der Port ist in `compose.yaml` nur an `127.0.0.1` gebunden.
-- Jeder Aufruf braucht `Authorization: Bearer <VIBE_MCP_TOKEN>`; das Token muss
-  mindestens 32 Zeichen haben.
+- `compose.yaml` binds the port to `127.0.0.1` only.
+- Every call needs `Authorization: Bearer <VIBE_MCP_TOKEN>`; the token must be
+  at least 32 characters.
 
-Ohne `VIBE_MCP_TOKEN` bricht der Container mit einer Fehlermeldung ab, statt
-einen Code ausführenden Dienst ungeschützt zu starten.
+Without `VIBE_MCP_TOKEN` the container exits with an error instead of starting
+a code-running service unprotected.
 
-## Produktion mit HTTPS
+## Production with HTTPS
 
-`compose.prod.yaml` startet den Bridge zusammen mit Caddy. Caddy holt und
-erneuert das TLS-Zertifikat für `VIBE_DOMAIN`, leitet HTTP auf HTTPS um und
-reicht `/mcp` und `/healthz` an den internen Container weiter. Der Bridge selbst
-veröffentlicht keinen Port.
+`compose.prod.yaml` runs the bridge together with Caddy. Caddy obtains and
+renews the TLS certificate for `VIBE_DOMAIN`, redirects HTTP to HTTPS, and
+forwards `/mcp` and `/healthz` to the internal container. The bridge itself
+publishes no port.
 
-Voraussetzungen:
+Requirements:
 
-- Ein A/AAAA-Record von `VIBE_DOMAIN` zeigt auf den VPS oder Homeserver.
-- Port 80 und 443 (TCP, optional 443/UDP für HTTP/3) sind offen beziehungsweise
-  am Router weitergeleitet.
-- Ein eigenes Verzeichnis für die Repos, die Vibe bearbeiten darf. Lege dort
-  keine Secrets ab; Vibe kann alles darin lesen:
+- An A/AAAA record for `VIBE_DOMAIN` points to the VPS or home server.
+- Ports 80 and 443 (TCP, optionally 443/UDP for HTTP/3) are open or forwarded
+  on your router.
+- A dedicated directory for the repos Vibe may edit. Keep no secrets there;
+  Vibe can read everything in it:
 
   ```bash
   mkdir -p workspace
-  git clone git@github.com:du/projekt.git workspace/projekt
-  # Der Container läuft als UID 1000. Wenn du als root klonst:
+  git clone git@github.com:you/project.git workspace/project
+  # The container runs as UID 1000. If you clone as root:
   chown -R 1000:1000 workspace
   ```
 
-  Das gilt auch für `docker compose` mit einer anderen Host-UID: das Verzeichnis
-  muss für UID 1000 beschreibbar sein.
+  This also applies to `docker compose` with a different host UID: the
+  directory must be writable by UID 1000.
 
-`.env` für den Produktionsbetrieb:
+`.env` for production:
 
 ```bash
-# Token erzeugen: openssl rand -hex 32
+# Generate the token with: openssl rand -hex 32
 MISTRAL_API_KEY=...
 VIBE_MCP_TOKEN=...
 VIBE_DOMAIN=vibe.example.com
 VIBE_WORKSPACE_PATH=./workspace
 ```
 
-Start und Prüfung:
+Start and check:
 
 ```bash
-docker compose -f compose.prod.yaml up -d --build
+docker login ghcr.io -u LorenzFon   # see "Prebuilt image"
+docker compose -f compose.prod.yaml up -d
 curl https://vibe.example.com/healthz   # ok
 ```
 
-In Amp als Remote-Server registrieren:
+Register it in Amp as a remote server:
 
 ```bash
 set -a; . ./.env; set +a
@@ -187,100 +220,101 @@ amp mcp remote --personal add Vibe https://vibe.example.com/mcp \
   --auth bearer --bearer-token-file ~/.config/amp/vibe-token
 ```
 
-Aktualisieren, ohne Sessions und Zertifikate zu verlieren:
+`compose.prod.yaml` uses the GHCR image by default (override with `VIBE_IMAGE`).
+Update without losing sessions and certificates:
 
 ```bash
-git pull
-docker compose -f compose.prod.yaml up -d --build
+docker compose -f compose.prod.yaml pull
+docker compose -f compose.prod.yaml up -d
 ```
 
-`vibe-home`, `caddy-data` und `caddy-config` sind Named Volumes. `docker compose
-down` ohne `-v` behält sie.
+To build from source instead, run `docker compose -f compose.prod.yaml up -d --build`.
 
-Hinweis: Cloudflare-Proxy und -Tunnel brechen Antworten nach rund 100 s ab (nicht
-geprüft). Lange `code`-Läufe sollten Caddy direkt erreichen oder per `session_id`
-fortgesetzt werden.
+`vibe-home`, `caddy-data`, and `caddy-config` are named volumes. `docker compose
+down` without `-v` keeps them.
 
-Ohne eigene öffentliche IP: Cloudflare Tunnel oder Tailscale Funnel vor den
-Bridge setzen und ihn nur auf `127.0.0.1` lauschen lassen; dann entfällt Caddy.
-Betreibt bereits ein Reverse Proxy TLS, veröffentliche stattdessen
-`127.0.0.1:8765:8765` und leite den Proxy auf diesen Port.
+Note: Cloudflare proxy and tunnels cut off responses after about 100 s (not
+verified). Long `code` runs should reach Caddy directly or be resumed with
+`session_id`.
 
-## Sicherheit
+Without a public IP of your own, put a Cloudflare Tunnel or Tailscale Funnel in
+front of the bridge and let it listen on `127.0.0.1` only; Caddy is then not
+needed. If a reverse proxy already terminates TLS, publish `127.0.0.1:8765:8765`
+instead and point the proxy at that port.
 
-- `code` und `refactor` laufen mit `--auto-approve` und `--trust`. Vibe darf
-  damit im Container beliebige Shell-Befehle ausführen, das eingebundene
-  Repository schreiben und dessen `.vibe/`-Konfiguration samt MCP-Servern laden.
-  Binde nur Repositories ein, denen du das erlaubst, und nie dein
-  Home-Verzeichnis.
-- `analyze` bekommt keine Schreib- und Shell-Tools und läuft ohne `--trust`.
-  Eine `.vibe/config.toml` im Repo wird deshalb nicht geladen und kann keine
-  MCP-Server starten.
-- Die Prompts verbieten Commits, Pushes und History-Rewrites. Der Container hat
-  außerdem keine Git-Zugangsdaten, kann also nicht pushen.
-- `VIBE_READ_ONLY=true` verbietet `code` und `refactor` komplett. Dann sind nur
-  Analyse-Läufe möglich.
-- Der API-Key wird als Umgebungsvariable durchgereicht und nie geloggt.
-- Im HTTP-Modus ist `VIBE_MCP_TOKEN` Pflicht und muss mindestens 32 Zeichen
-  haben. Der Vergleich läuft in konstanter Zeit, `401` trägt
-  `WWW-Authenticate`, und Requests sind auf 8 MiB sowie kurze Header-Timeouts
-  begrenzt. Das Token ist die einzige Authentifizierung; behandle es wie ein
-  Passwort und rotiere es bei Verdacht.
-- `compose.prod.yaml` veröffentlicht nur Caddy auf 80/443. Der Bridge läuft ohne
-  Portfreigabe im internen Netz, ohne Linux-Capabilities und mit
+## Security
+
+- `code` and `refactor` run with `--auto-approve` and `--trust`. Vibe can run
+  arbitrary shell commands in the container, write to the mounted repository,
+  and load its `.vibe/` configuration including MCP servers. Mount only
+  repositories you trust with this, and never your home directory.
+- `analyze` gets no write or shell tools and runs without `--trust`. A
+  `.vibe/config.toml` in the repo is therefore not loaded and cannot start MCP
+  servers.
+- The prompts forbid commits, pushes, and history rewrites. The container also
+  has no Git credentials, so it cannot push.
+- `VIBE_READ_ONLY=true` forbids `code` and `refactor` entirely. Only analysis
+  runs remain.
+- The API key is passed as an environment variable and never logged.
+- In HTTP mode `VIBE_MCP_TOKEN` is required and must be at least 32 characters.
+  The comparison runs in constant time, `401` carries `WWW-Authenticate`, and
+  requests are capped at 8 MiB with short header timeouts. The token is the only
+  authentication; treat it like a password and rotate it if you suspect a leak.
+- `compose.prod.yaml` publishes only Caddy on 80/443. The bridge runs without a
+  published port on the internal network, without Linux capabilities, and with
   `no-new-privileges`.
-- Ein öffentlich erreichbarer Endpunkt führt Code im eingebundenen Workspace
-  aus. Binde nur Repos ein, denen du das erlaubst, und halte Zugangsdaten aus
-  diesem Verzeichnis heraus. Rate-Limits oder WAF-Regeln müssen davor, zum
-  Beispiel im Reverse Proxy oder bei Cloudflare.
-- Für einen öffentlich erreichbaren, rein lesenden Dienst setze zusätzlich
-  `VIBE_READ_ONLY=true`. Dann sind nur `analyze`-Läufe möglich.
-- Das Bearer-Token wird dem Vibe-Prozess nicht als Umgebungsvariable
-  mitgegeben. Das ist nur Hygiene, kein Schutz: Ein `code`-Lauf läuft unter
-  derselben UID und kann `/proc/<pid>/environ` des Bridges sowie
-  `MISTRAL_API_KEY` lesen. Die Container-Grenze schützt
-  nicht vor einem bösartigen Repo oder Prompt. Exponiere `code`/`refactor`
-  öffentlich nur mit einem vertrauenswürdigen Workspace und am besten mit
-  eingeschränktem Netzwerk-Egress.
+- A publicly reachable endpoint executes code in the mounted workspace. Mount
+  only repos you trust and keep credentials out of that directory. Rate limits or
+  WAF rules belong in front of it, for example in the reverse proxy or at
+  Cloudflare.
+- For a public, read-only service also set `VIBE_READ_ONLY=true`. Only
+  `analyze` runs are then possible.
+- The bearer token is not passed to the Vibe process as an environment variable.
+  That is hygiene, not protection: a `code` run executes under the same UID and
+  can read the bridge's `/proc/<pid>/environ` and `MISTRAL_API_KEY`. The
+  container boundary does not protect against a malicious repo or prompt. Expose
+  `code`/`refactor` publicly only with a trusted workspace, ideally with
+  restricted network egress.
 
-## Konfiguration
+## Configuration
 
-| Variable | Default | Bedeutung |
+| Variable | Default | Meaning |
 | --- | --- | --- |
-| `MISTRAL_API_KEY` | – | Key aus Code › Vibe CLI. Nötig für echte Läufe. |
-| `VIBE_WORKSPACE` | Arbeitsverzeichnis, im Image `/workspace` | Wurzel, in der Aufträge laufen dürfen. |
-| `VIBE_HOME` | `~/.vibe`, im Image `/data/vibe` | Vibe-Konfiguration, Sessions, Credentials. |
-| `VIBE_STATE_DIR` | `VIBE_HOME` | Ablage für `usage.jsonl` und temporäre Läufe. |
-| `VIBE_MODEL` | Vibe-Standard | Standard-Modellalias, z. B. `mistral-medium-3.5`. |
-| `VIBE_READ_ONLY` | `false` | Verbietet schreibende Tasks. |
-| `VIBE_MAX_CONCURRENT` | `2` | Parallele Läufe (1–16); `code`/`refactor` höchstens einer. |
-| `VIBE_MAX_TURNS` | `12` | Standard-Turn-Limit (1–60). |
-| `VIBE_TIME_LIMIT` | `900` | Standard-Zeitlimit in Sekunden (30–3600). |
-| `VIBE_MCP_HTTP` | leer | Listen-Adresse für HTTP, z. B. `:8765`. Leer bedeutet stdio. |
-| `VIBE_MCP_TOKEN` | – | Pflicht im HTTP-Modus, mindestens 32 Zeichen. Bearer-Token für alle `/mcp`-Aufrufe. |
-| `VIBE_DOMAIN` | – | Domain für `compose.prod.yaml`; Caddy holt dafür das TLS-Zertifikat. |
-| `VIBE_WORKSPACE_PATH` | `./workspace` | Host-Verzeichnis, das die Compose-Dateien nach `/workspace` mounten. |
+| `MISTRAL_API_KEY` | – | Key from Code › Vibe CLI. Required for real runs. |
+| `VIBE_WORKSPACE` | working directory, `/workspace` in the image | Root in which tasks may run. |
+| `VIBE_HOME` | `~/.vibe`, `/data/vibe` in the image | Vibe configuration, sessions, credentials. |
+| `VIBE_STATE_DIR` | `VIBE_HOME` | Location of `usage.jsonl` and temporary runs. |
+| `VIBE_MODEL` | Vibe default | Default model alias, for example `mistral-medium-3.5`. |
+| `VIBE_READ_ONLY` | `false` | Forbids writing tasks. |
+| `VIBE_MAX_CONCURRENT` | `2` | Parallel runs (1–16); at most one `code`/`refactor` run. |
+| `VIBE_MAX_TURNS` | `12` | Default turn limit (1–60). |
+| `VIBE_TIME_LIMIT` | `900` | Default time limit in seconds (30–3600). |
+| `VIBE_MCP_HTTP` | empty | HTTP listen address, for example `:8765`. Empty means stdio. |
+| `VIBE_MCP_TOKEN` | – | Required in HTTP mode, at least 32 characters. Bearer token for all `/mcp` calls. |
+| `VIBE_IMAGE` | `ghcr.io/lorenzfon/vibeamp:latest` | Image used by `compose.prod.yaml`. |
+| `VIBE_DOMAIN` | – | Domain for `compose.prod.yaml`; Caddy obtains the TLS certificate for it. |
+| `VIBE_WORKSPACE_PATH` | `./workspace` | Host directory the compose files mount at `/workspace`. |
 
-Die Vibe-CLI lässt sich beim Image-Build pinnen:
+Pin the Vibe CLI at image build time:
 
 ```bash
 docker build --build-arg MISTRAL_VIBE_VERSION=3.2.1 -t vibe-mcp .
 ```
 
-## Entwicklung
+## Development
 
 ```bash
 make build        # bin/vibe-mcp
-make test         # Unit-Tests + Integrationstest gegen die echte Vibe-CLI
-make test-short   # ohne CLI-Integrationstest
-make http         # lokaler HTTP-Server auf :8765
+make test         # unit tests + integration test against the real Vibe CLI
+make test-short   # without the CLI integration test
+make http         # local HTTP server on :8765
 ```
 
-Der Integrationstest startet einen lokalen OpenAI-kompatiblen Stub und ruft die
-echte `vibe`-CLI dagegen auf. Er braucht `vibe` im `PATH` und überspringt sich
-sonst, auch bei `make test`; Mistral wird dabei nicht kontaktiert.
+The integration test starts a local OpenAI-compatible stub and runs the real
+`vibe` CLI against it. It needs `vibe` on `PATH` and skips itself otherwise,
+including under `make test`; Mistral is not contacted.
 
-Lokal ohne Docker:
+Locally without Docker:
 
 ```bash
 export MISTRAL_API_KEY=...
@@ -288,14 +322,14 @@ export VIBE_WORKSPACE=$PWD
 make run
 ```
 
-## Grenzen
+## Limits
 
-- Das Restkontingent ist nicht abfragbar; `vibe_usage` zeigt nur die Läufe
-  dieses Bridges. Die Kosten aus `export.json` sind indikativ.
-- `analyze` kann nicht im ganzen Repo suchen. Es liest die übergebenen Pfade;
-  ohne `paths` bleibt nur, was im Prompt steht.
-- Eine fortgesetzte Session liefert die komplette Historie zurück; als Antwort
-  zählt die letzte Assistant-Nachricht des Laufs.
-- Parallele Läufe sind begrenzt (`VIBE_MAX_CONCURRENT`, Default 2), und es
-  läuft höchstens ein `code`/`refactor`-Lauf zugleich. Ist der Bridge ausgelastet,
-  antwortet das Tool sofort mit einem Fehler statt zu warten.
+- The remaining quota cannot be queried; `vibe_usage` shows only this bridge's
+  runs. Costs from `export.json` are indicative.
+- `analyze` cannot search the whole repo. It reads the paths you pass; without
+  `paths` it has only what is in the prompt.
+- A resumed session returns its full history; the last assistant message of the
+  run counts as the answer.
+- Parallel runs are capped (`VIBE_MAX_CONCURRENT`, default 2), and at most one
+  `code`/`refactor` run is active at a time. When the bridge is busy, the tool
+  answers immediately with an error instead of waiting.

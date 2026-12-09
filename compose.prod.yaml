@@ -1,7 +1,7 @@
 services:
   vibe-mcp:
     build: .
-    image: vibe-mcp:local
+    image: ${VIBE_IMAGE:-ghcr.io/lorenzfon/vibeamp:latest}
     init: true
     restart: unless-stopped
     env_file: .env
